@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SIS Bot
 // @namespace    https://sis-agora.com
-// @version      1.5.9
+// @version      1.6.4
 // @description  Bot do Sis-Ágora para o SAGE Labs: motor do SLY Assistant 0.7.35, configurado pelo dashboard do Sis-Ágora com aceite local.
 // @author       Sis-Ágora (motor: SLY Assistant — SLY w/ Contributions by niofox, SkyLove512, anthonyra, [AEP] Valkynen, Risingson, Swift42)
 // @match        https://*.based.staratlas.com/sis-bot
@@ -15,7 +15,7 @@
 // @grant        GM_deleteValue
 // @grant        GM_listValues
 // @grant        GM_xmlhttpRequest
-// @connect      clashofiris.com
+// @connect      sis-agora.com
 // @noframes
 // ==/UserScript==
 
@@ -530,7 +530,7 @@
 	// lista fixa. Nada vindo da VPS é executado como código, vira HTML ou assina transação diretamente.
 	// O navegador envia: estado das frotas/crafts, eventos, produção, estatísticas e saldo da hot wallet.
 	// =====================================================================================================
-	const SIS_URL = 'https://clashofiris.com/~sisagora/dashboard/bot.php';
+	const SIS_URL = 'https://sis-agora.com/dashboard/bot.php'; // [1.6.1] mesmo domínio do @connect (antes clashofiris.com/~sisagora)
 	const SIS_LOCAL_KEY = 'sisLocal';
 	const SIS_PADRAO_LOCAL = { token: '', tetoTaxa: 5000, tetoMultCraft: 300, tetoTxHora: 900, comandosRemotos: true, modoLocal: false, cfgAceita: null, recusada: 0, querRodando: false, retomarAuto: true, aceitarRpcs: true, espelharCfg: true };
 	const SIS_MINERAVEIS = ['Arco', 'Biomass', 'Carbon', 'Copper Ore', 'Diamond', 'Hydrogen', 'Iron Ore', 'Lumanite', 'Nitrogen', 'Rochinol', 'Silica', 'Titanium Ore'];
@@ -1159,7 +1159,7 @@
 			const sbOk = (c) => validTargets.some((t) => (t.x + ',' + t.y) === c);
 			const setorOk = (c) => /^-?\d{1,2},-?\d{1,2}$/.test(String(c || '')) && String(c).split(',').every((v) => Math.abs(+v) <= 50);
 			if (cmd.acao === 'frota_missao') return ['inicio', 'fim'].includes(p.fase) ? '' : 'fase da missão inválida';
-			if (cmd.acao === 'frota_concluir') return '';
+			if (cmd.acao === 'frota_concluir' || cmd.acao === 'frota_respawn') return '';
 			if (['frota_mover', 'frota_scan', 'frota_minerar'].includes(cmd.acao)) return setorOk(p.coords) ? '' : 'setor fora do mapa';
 			if (cmd.acao === 'frota_suprir' && !setorOk(p.mineCoords)) return 'setor fora do mapa';
 			if (cmd.acao === 'frota_tripulantes' && !['carregar', 'descarregar'].includes(p.modo)) return 'ordem de tripulantes inválida';
@@ -1175,7 +1175,7 @@
 	}
 	function sisChecarFrota(cmd, f) {
 		const p = cmd.params || {};
-		if (cmd.acao === 'frota_concluir') return ''; // só termina um movimento que já está em andamento
+		if (cmd.acao === 'frota_concluir' || cmd.acao === 'frota_respawn') return ''; // só termina um movimento que já está em andamento
 		// scan decidido pelo Sis-Bot: escanear e andar só dentro da área aceita (raio em volta do destino); base só em starbase da facção
 		const naArea = (c) => { if (f.tarefa !== 'Prospectar' || !f.centro || !c) return false; const [ax, ay] = String(c).split(',').map(Number); const [cx, cy] = String(f.centro).split(',').map(Number); return Math.abs(ax - cx) <= f.raio && Math.abs(ay - cy) <= f.raio && Math.abs(ax) <= 50 && Math.abs(ay) <= 50; };
 		if (cmd.acao === 'frota_scan') return naArea(p.coords) ? '' : 'scan fora da área aceita';
@@ -1191,6 +1191,12 @@
 		const daFaccao = (c) => f.coords.includes(c) || validTargets.some((t) => (t.x + ',' + t.y) === c);
 		if (cmd.acao === 'frota_base_scan') return f.tarefa === 'Prospectar' && daFaccao(p.coords) ? '' : 'base do scan só numa starbase da sua facção';
 		if (cmd.acao === 'frota_carregar') {
+			// [1.6.0] só Fuel no tanque de combustível: o cérebro do Sis-Bot confere o tanque na blockchain e põe a quantidade exata antes de
+			// reabastecer ou pôr suprimentos. Vale em qualquer tarefa e onde o reabastecer vale (starbases das rotas ou da sua facção).
+			// Até a 1.5.9 era recusado ("item fora das rotas aceitas") porque o Fuel não é item das rotas: a [EC] Kram Log ficou parada em 26/11.
+			// Nada sai da conta: o Fuel do jogador na starbase vai para o tanque da própria frota.
+			const its = p.itens || [];
+			if (its.length && its.every((i) => i.mint === sisMintFuel() && (i.tanque === 'encher' || +i.tanque > 0) && !(+i.qtd > 0))) return daFaccao(p.coords) ? '' : 'starbase fora da sua facção';
 			if ((f.tarefa && f.tarefa !== 'Supply') || !f.coords.includes(p.coords)) return 'carregar só nas starbases das rotas aceitas';
 			if ((p.itens || []).some((i) => !f.mints.includes(i.mint) || !(+i.qtd > 0 || i.tanque))) return 'item fora das rotas aceitas';
 			return '';
@@ -1208,8 +1214,17 @@
 		if (!enableAssistant) return responder(false, 'o Sis-Bot está parado neste navegador');
 		const chave = /^craft_/.test(cmd.acao) ? 'craft' : cmd.alvo;
 		const anterior = sisFilasFrota.get(chave) || Promise.resolve();
+		const recebida = Date.now();
 		const proxima = anterior.then(async () => {
 			if (sisCanceladas.has(cmd.alvo)) return responder(false, SIS_PARADA);
+			// [1.6.2] o cérebro manda um passo por vez e dá a ordem como travada em 20 min; a ordem dele que esperou mais que isso na fila
+			// desta frota (atrás de uma ordem presa) está vencida: rodar agora é seguir um plano velho. Em 03/12 a SOMBRA executou às
+			// 16:35 um "ir para [1,-12]" das 11:19 e ficou sem combustível para voltar à base.
+			const esperou = Math.round((Date.now() - recebida) / 60000);
+			if (cmd.origem === 'cerebro' && /^frota_/.test(cmd.acao) && esperou >= 20) { // 20 min = o prazo em que o cérebro dá a ordem como travada
+				sisEvento('alerta', '', `Ordem vencida recusada (${cmd.acao}): esperou ${esperou} min na fila da frota atrás de outra ordem.`);
+				return responder(false, `recusada: ordem vencida (esperou ${esperou} min na fila do navegador atrás de outra ordem da frota; o Sis-Bot recalcula pela blockchain)`);
+			}
 			sisPainel.ordens.set(cmd.alvo, { acao: cmd.acao, rotulo: (cmd.params && cmd.params.rotulo) ? String(cmd.params.rotulo).slice(0, 120) : '', desde: Date.now() });
 			try {
 				// 1.2.2: mede o que a ordem mudou no porão/tanque/munição e a taxa paga (estatística da frota no dashboard)
@@ -1218,8 +1233,9 @@
 				const foto = (pk) => sisComPrazo(sisFoto(pk), 45000, 'ler o porão').catch(() => null);
 				const foto0 = frota ? await foto(cmd.alvo) : null; const tx0 = Object.assign({ lamports: 0, n: 0 }, sisTaxaFrota.get(cmd.alvo)); const t0 = Date.now();
 				// [1.4.2] concluir a chegada espera a frota chegar (subwarp longo): mesmo prazo do mover
-				const prazo = (cmd.acao === 'frota_minerar' || cmd.acao === 'frota_missao') ? 150 : (cmd.acao === 'frota_mover' || cmd.acao === 'frota_concluir') ? 120 : 25;
+				const prazo = (cmd.acao === 'frota_minerar' || cmd.acao === 'frota_missao') ? 150 : (cmd.acao === 'frota_mover' || cmd.acao === 'frota_concluir') ? 120 : cmd.acao === 'frota_respawn' ? 30 : 25;
 				const r = await sisComPrazo(sisExecutar(cmd), prazo * 60000, `executar ${cmd.acao}`).catch((e) => {
+					cmd.sisVencida = true; // [1.6.2] a execução que estourou o prazo pode continuar rodando por trás: não começa movimento novo
 					try { const fl = frota ? userFleets.find((f) => f.publicKey.toString() === cmd.alvo) : null;
 						if (fl && ['Mine Starting', 'Mining Stop', 'Unloading', 'Loading', 'Docking', 'Undocking', 'Refueling'].some((v) => String(fl.state || '').startsWith(v))) updateFleetState(fl, 'Sis-Bot: etapa sem resposta', true); } catch (x) { }
 					return { ok: false, msg: 'falha: ' + e.message + ' (o Sis-Bot recalcula pela blockchain)' };
@@ -1280,7 +1296,9 @@
 		const fl = userFleets[i];
 		if (String(fl.state).includes('ERROR')) updateFleetState(fl, 'Idle', true);
 		const erro = () => String(fl.state).includes('ERROR');
-		const falhou = (msg) => { const m = String(fl.state).includes('ERROR') ? fl.state : msg; updateFleetState(fl, 'Sis-Bot: aguardando o Sis-Bot', true); return { ok: false, msg: m }; };
+		fl.sisUltimoIx = '';
+		// [1.6.4] com erro de instrução, a resposta leva o código do programa (antes só "ERROR: Ix Error")
+		const falhou = (msg) => { const m = String(fl.state).includes('ERROR') ? (fl.sisUltimoIx ? `${fl.state} — ${fl.sisUltimoIx}` : fl.state) : msg; updateFleetState(fl, 'Sis-Bot: aguardando o Sis-Bot', true); return { ok: false, msg: m }; };
 		const coords = p.coords || ''; const [x, y] = coords ? ConvertCoords(coords) : [null, null];
 		if (p.movimento !== undefined) fl.moveType = SIS_MOVIMENTO(p.movimento);
 		switch (cmd.acao) {
@@ -1291,7 +1309,12 @@
 				{
 					const [st0, ex0] = await sisEstadoChain(fl);
 					if (st0 === 'Idle' && ex0 && !(+ex0[0] === x && +ex0[1] === y)) {
-						const custo = sisCustoChegar(fl, [+ex0[0], +ex0[1]], [x, y]);
+						// [1.6.2] com params.volta (starbases da base), o tanque tem que dar a ida E a volta do destino até a base mais barata
+						// (+2%). Antes só a ida era conferida: a SOMBRA (03/12) foi para [1,-12] com 6.338 e a volta pedia 4.720 depois da ida de 2.442.
+						const bases = (Array.isArray(p.volta) ? p.volta : []).filter((c) => /^-?\d+,-?\d+$/.test(String(c)) && c !== coords).map(ConvertCoords);
+						const volta = bases.length && !(Array.isArray(p.volta) && p.volta.includes(coords)) ? Math.ceil(Math.min(...bases.map((b) => sisCustoChegar(fl, [x, y], b))) * 1.02) : 0;
+						const ida = sisCustoChegar(fl, [+ex0[0], +ex0[1]], [x, y]);
+						const custo = ida + volta;
 						let maior = null;
 						for (let k = 0; k < 3; k++) {
 							const v = await sisLerTanque(fl); if (v !== null) maior = maior === null ? v : Math.max(maior, v);
@@ -1299,8 +1322,10 @@
 							await wait(3000);
 						}
 						if (maior !== null && maior < custo) {
-							sisEvento('alerta', fl.label, `Sem combustível para chegar em [${coords}]: tem ${Math.floor(maior)}, precisa de ${custo}. A frota não saiu de [${ex0[0]},${ex0[1]}].`);
-							return falhou(`combustível insuficiente: tem ${Math.floor(maior)}, precisa de ${custo} para chegar em [${coords}]; a frota não saiu de [${ex0[0]},${ex0[1]}]`);
+							const oq = volta ? `${ida} para chegar em [${coords}] e ${volta} para voltar à base` : `${custo} para chegar em [${coords}]`;
+							sisEvento('alerta', fl.label, `Sem combustível: tem ${Math.floor(maior)}, precisa de ${oq}. A frota não saiu de [${ex0[0]},${ex0[1]}].`);
+							const rf = falhou(`combustível insuficiente: tem ${Math.floor(maior)}, precisa de ${oq}; a frota não saiu de [${ex0[0]},${ex0[1]}]`);
+							rf.dados = { tanque: Math.floor(maior) }; return rf;
 						}
 					}
 				}
@@ -1309,6 +1334,7 @@
 					if (st === 'Idle' && ex && +ex[0] === x && +ex[1] === y) { updateFleetState(fl, 'Sis-Bot: chegou em [' + coords + ']'); return { ok: true, msg: 'chegou', dados: { coords, chegou: true } }; }
 					if (st === 'StarbaseLoadingBay') return falhou('a frota está atracada; desatraque antes');
 					if (st === 'MineAsteroid') return falhou('a frota está minerando');
+					if (cmd.sisVencida) return falhou('ordem vencida (passou do prazo); o movimento não continua');
 					fl.moveTarget = coords;
 					const d = st === 'Idle' && ex ? calculateMovementDistance(ex, [x, y]) : 1;
 					await handleMovement(i, d, x, y, false);
@@ -1327,6 +1353,41 @@
 					}
 				}
 				return falhou('não chegou depois de 40 saltos');
+			}
+			case 'frota_respawn': {
+				// [1.6.3] frota destruída (Respawn): passado o tempo de respawn, libera na doca da starbase central da facção (respawnToLoadingBay). Só termina o que já aconteceu.
+				let [st] = await sisEstadoChain(fl);
+				if (st === 'StarbaseLoadingBay') return { ok: true, msg: 'frota já liberada (atracada)' };
+				if (st !== 'Respawn') return falhou(`a frota não está em respawn (estado: ${st})`);
+				const infoR = await getAccountInfo(fl.label, 'SIS respawn', fl.publicKey);
+				const rs = sageProgram.coder.types.decode('Respawn', infoR.data.subarray(440));
+				// a frota renasce na starbase central (CSS) da facção — o setor gravado no estado Respawn é onde ela foi destruída
+				const cssR = { 1: [0, -39], 2: [-40, 30], 3: [40, 30] }[Number(userProfileFactionAcct.account.faction)];
+				const sx = cssR ? cssR[0] : rs.sector[0].toNumber(), sy = cssR ? cssR[1] : rs.sector[1].toNumber();
+				// [1.6.4] o tempo de respawn NÃO é start + respawnTime em segundos (SOMBRA 03/12: respawnTime 196 e o jogo só liberou entre 87 e 131 min
+				// depois). Quem decide é a simulação da própria respawnToLoadingBay: erro 6079 (RespawnTimeNotElapsed) = ainda não liberou.
+				const sbR = await getStarbaseFromCoords(sx, sy); if (!sbR) return falhou(`sem starbase no setor do respawn [${sx},${sy}]`);
+				let sbpR = await getStarbasePlayer(userProfileAcct, sbR.publicKey); sbpR = sbpR ? sbpR.publicKey : await execRegisterStarbasePlayer(fl, `${sx},${sy}`);
+				const txR = { instruction: await sageProgram.methods.respawnToLoadingBay({ keyIndex: userProfileKeyIdx }).accountsStrict({
+					gameAccountsFleetAndOwner: { gameFleetAndOwner: { fleetAndOwner: { fleet: fl.publicKey, owningProfile: userProfileAcct, owningProfileFaction: userProfileFactionAcct.publicKey, key: userPublicKey }, gameId: sageGameAcct.publicKey }, gameState: sageGameAcct.account.gameState },
+					starbaseAndStarbasePlayer: { starbase: sbR.publicKey, starbasePlayer: sbpR },
+					cargoHold: fl.cargoHold, fuelTank: fl.fuelTank, ammoBank: fl.ammoBank }).instruction() };
+				try {
+					const msgR = new solanaWeb3.TransactionMessage({ payerKey: userPublicKey, recentBlockhash: '11111111111111111111111111111111', instructions: [txR.instruction] }).compileToV0Message();
+					const simR = await solanaReadConnection.simulateTransaction(new solanaWeb3.VersionedTransaction(msgR), { sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' });
+					const eR = simR && simR.value && simR.value.err;
+					if (eR && JSON.stringify(eR).includes('"Custom":6079')) {
+						updateFleetState(fl, 'Respawn');
+						return { ok: false, msg: 'o jogo ainda não liberou o respawn (erro 6079 RespawnTimeNotElapsed, conferido por simulação); nada foi enviado', dados: { respawnPendente: true } };
+					}
+				} catch (e) { /* simulação indisponível: segue e a transação real decide */ }
+				updateFleetState(fl, 'Sis-Bot: liberando do respawn');
+				await txSignAndSend(txR, fl, 'RESPAWN', 10);
+				if (erro()) return falhou('erro ao liberar a frota do respawn (o tempo de respawn pode não ter terminado)');
+				await wait(2000);
+				[st] = await sisEstadoChain(fl);
+				if (st === 'StarbaseLoadingBay') { updateFleetState(fl, 'Docked'); return { ok: true, msg: `frota liberada do respawn em [${sx},${sy}]`, dados: { coords: `${sx},${sy}` } }; }
+				return falhou(`estado inesperado depois de liberar do respawn: ${st}`);
 			}
 			case 'frota_concluir': {
 				// a frota chegou (warp/subwarp terminado) mas o movimento não foi encerrado: encerra onde ela está
@@ -1609,6 +1670,7 @@
 				const sbpPk = sbp0 ? sbp0.publicKey : await execRegisterStarbasePlayer(fl, coords);
 				const crewLivre = async () => { const i = await sageProgram.account.starbasePlayer.fetch(sbpPk); return i.totalCrew - i.busyCrew.toNumber(); };
 				const guarda = { qtd: 0, ate: Date.now() + 10 * 60000 };
+				let segue = false; // [1.6.1] a 1ª parte terminou sem sair antes (pendente/erro): só aí a guarda continua até o embarque
 				const soltar = () => { if (sisCrewMissao.get(coords) === guarda) sisCrewMissao.delete(coords); };
 				try {
 					// [1.5.6] a guarda vale desde antes da coleta: ao concluir o craft a tripulação fica livre e um trabalho craftN em
@@ -1690,7 +1752,11 @@
 						}
 						if (!out.iniciado && !(+p.embarcar > 0)) await devolver();
 					}
-				} finally { if (!(+p.embarcar > 0)) soltar(); }
+					segue = true;
+				// [1.6.1] a guarda da tripulação da missão só continua quando a ordem vai mesmo embarcar agora. Antes, a coleta que respondia
+				// "pendente" (craft/upgrade ainda produzindo) ou falhava deixava a guarda valendo 10 min sem ninguém para usar a tripulação:
+				// em 03/12 a missão pediu a coleta a cada ~2 min e o craft1 ficou em "Waiting for crew" em PHTM-1 com 895 livres (lia 750).
+				} finally { if (!(+p.embarcar > 0) || !segue) soltar(); }
 				if (+p.embarcar > 0) try {
 					const c0 = await lerCrew(); const n = Math.floor(Math.min(+p.embarcar, Math.max(0, c0.req + c0.cap - c0.n)));
 					if (n > 0) {
@@ -4788,6 +4854,7 @@ async function sendAndConfirmTx(txSerialized, lastValidBlockHeight, txHash, flee
                     let ixError = txResult && txResult.meta && txResult.meta.logMessages ? txResult.meta.logMessages : 'Unknown';
                     console.log(FleetTimeStamp(fleetName), ' txResult.logMessages: ', ixError);
                     logError('ix error: ' + ixError, fleetName);
+                    try { fleet.sisUltimoIx = sisResumirIx('ix error: ' + ixError); } catch (e) { } // [1.6.4] vai na resposta da ordem do Sis-Bot
                 }
 
 				const confirmationTimeStr = `${Date.now() - microOpStart}ms`;
